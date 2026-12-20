@@ -43,10 +43,10 @@ def snapshot():
 async def sync(state):
     while True:
         try:
-            fresh = await run_in_threadpool(SearchEngine)
+            fresh = await run_in_threadpool(state.engine.refreshed if state.engine else SearchEngine)
             if fresh.last_error:
                 logging.warning("%s", fresh.last_error)
-            if fresh.episodes:
+            if fresh.episodes and (not fresh.last_error or not state.engine):
                 state.engine = fresh
             state.failed = bool(fresh.last_error)
         except Exception:

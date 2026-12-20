@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import base64
+import sys
+from array import array
+from copy import copy
 import json
 import math
 import os
@@ -672,6 +676,29 @@ def lookup_buzzsprout_episode_url(episode_title: str) -> str:
     return best_url if best_score >= 6 else ""
 
 
+def _encode_vector(value):
+    if not isinstance(value, array) or value.typecode != "f":
+        raise TypeError("Unexpected archive data")
+    if sys.byteorder != "little":
+        value = value[:]
+        value.byteswap()
+    return {"float32_le": base64.b64encode(value.tobytes()).decode("ascii")}
+
+
+def _decode_vectors(record):
+    for key in ("embedding", "episode_embedding"):
+        data = record.get(key)
+        if isinstance(data, list):  # Original JSON caches
+            record[key] = array("f", data)
+        elif isinstance(data, dict):
+            vector = array("f")
+            vector.frombytes(base64.b64decode(data["float32_le"], validate=True))
+            if sys.byteorder != "little":
+                vector.byteswap()
+            record[key] = vector
+    return record
+
+
 class SearchEngine:
     def __init__(self, rss_url: str = DEFAULT_RSS_URL) -> None:
         self.rss_url = rss_url
@@ -683,7 +710,15 @@ class SearchEngine:
         self.refresh(force=False)
 
     def refresh(self, force: bool = False) -> None:
-        cache = self._load_cache()
+        self._refresh(self._load_cache(), force)
+
+    def refreshed(self):
+        """Build a replacement snapshot without mutating readers or reloading disk."""
+        fresh = copy(self)
+        fresh._refresh({"manifest": self.index_manifest, "episodes": self.episodes}, False)
+        return fresh
+
+    def _refresh(self, cache, force):
         try:
             needs_full_rebuild = force or self._cache_needs_full_rebuild(cache)
             previous = {} if needs_full_rebuild else {
@@ -693,6 +728,7 @@ class SearchEngine:
             if not feed_episodes:
                 raise ValueError("Buzzsprout returned an empty feed")
 
+            changed = needs_full_rebuild or list(previous) != [e["episode_id"] for e in feed_episodes]
             if needs_full_rebuild:
                 indexed_episodes = [self._index_episode(episode) for episode in feed_episodes]
             else:
@@ -700,12 +736,18 @@ class SearchEngine:
                 for episode in feed_episodes:
                     cached = previous.get(episode["episode_id"])
                     if self._episode_needs_refresh(episode, cached):
+                        changed = True
                         indexed_episodes.append(self._index_episode(episode))
-                    else:
+                    elif cached.get("transcript_url") != episode.get("transcript_url"):
+                        changed = True
                         indexed_episodes.append(dict(cached, transcript_url=episode.get("transcript_url")))
+                    else:
+                        indexed_episodes.append(cached)
 
-            self.episodes = indexed_episodes
-            self.chunks = [chunk for episode in self.episodes for chunk in episode.get("chunks", [])]
+            if changed or not self.episodes or self.episodes is not cache.get("episodes"):
+                self.episodes = indexed_episodes
+                self.chunks = [chunk for episode in self.episodes for chunk in episode.get("chunks", [])]
+                self._term_chunks = self._passage_terms = None
             self.index_manifest = {
                 "cache_version": CACHE_VERSION,
                 "rss_url": self.rss_url,
@@ -713,10 +755,13 @@ class SearchEngine:
                 "episode_count": len(self.episodes),
                 "openai_enabled": OPENAI_CONFIGURED,
             }
-            self._save_cache()
+            if changed:
+                self._save_cache()
             self.last_error = None
         except Exception as exc:
             self.last_error = f"Archive refresh failed: {exc}"
+            if self.episodes is cache.get("episodes"):
+                return
             cached_episodes = cache.get("episodes", [])
             self.episodes = cached_episodes
             self.chunks = [chunk for episode in self.episodes for chunk in episode.get("chunks", [])]
@@ -987,15 +1032,15 @@ class SearchEngine:
         if not CACHE_PATH.exists():
             return {}
         try:
-            return json.loads(CACHE_PATH.read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
+            return json.loads(CACHE_PATH.read_text(encoding="utf-8"), object_hook=_decode_vectors)
+        except (ValueError, KeyError, TypeError):
             return {}
 
     def _save_cache(self) -> None:
         DATA_DIR.mkdir(parents=True, exist_ok=True)
         payload = {"manifest": self.index_manifest, "episodes": self.episodes}
         with tempfile.NamedTemporaryFile(mode="w", dir=DATA_DIR, delete=False, encoding="utf-8") as f:
-            json.dump(payload, f)
+            json.dump(payload, f, default=_encode_vector)
         Path(f.name).replace(CACHE_PATH)
 
     def _cache_needs_full_rebuild(self, cache: dict[str, Any]) -> bool:
@@ -1159,7 +1204,7 @@ class SearchEngine:
                 batch = self.client.embeddings.create(
                     model=EMBEDDING_MODEL, input=[p["chunk_text"] for p in passages]
                 )
-                vectors = {item.index: list(item.embedding) for item in batch.data}
+                vectors = {item.index: array("f", item.embedding) for item in batch.data}
             except Exception:
                 # Keep keyword search available when the embedding API is down.
                 pass
@@ -1191,7 +1236,7 @@ class SearchEngine:
         episode["transcript_text"] = transcript_text
         episode["transcript_source"] = transcript_source
         episode["chunks"] = chunks
-        episode["episode_embedding"] = mean_embedding(embeddings) if embeddings else []
+        episode["episode_embedding"] = array("f", mean_embedding(embeddings)) if embeddings else []
         return episode
 
     def _download_audio_file(self, audio_url: str) -> Path | None:

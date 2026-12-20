@@ -163,10 +163,60 @@ class ArchiveTests(unittest.TestCase):
         create.return_value.data = [Mock(index=1, embedding=[2]), Mock(index=0, embedding=[1])]
         ep = self.engine._index_episode(dict(episode_id="b", title="Test", transcript_text="words " * 200))
         create.assert_called_once()
-        self.assertEqual([c["embedding"] for c in ep["chunks"]], [[1], [2]])
+        self.assertEqual([list(c["embedding"]) for c in ep["chunks"]], [[1], [2]])
 
 
 class RefreshTests(unittest.TestCase):
+    def test_compact_cache_roundtrip_and_legacy_vectors(self):
+        from array import array
+        from pathlib import Path
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder, patch("episode_index.DATA_DIR", Path(folder)), \
+                patch("episode_index.CACHE_PATH", Path(folder) / "test.json"):
+            engine = SearchEngine.__new__(SearchEngine)
+            engine.index_manifest = {}
+            engine.episodes = [{"episode_embedding": [0.125], "chunks": [{"embedding": [-0.75, 0.25]}]}]
+            engine._save_cache()
+            engine.episodes = engine._load_cache()["episodes"]
+            v = engine.episodes[0]["chunks"][0]["embedding"]
+            self.assertIsInstance(v, array)
+            self.assertEqual(v.itemsize, 4)
+            engine._save_cache()
+            restored = engine._load_cache()["episodes"][0]
+            self.assertEqual(list(restored["chunks"][0]["embedding"]), [-0.75, 0.25])
+            self.assertEqual(list(restored["episode_embedding"]), [0.125])
+
+    def test_live_refresh_reuses_unchanged_index_and_isolates_updates(self):
+        from episode_index import CACHE_VERSION, DEFAULT_RSS_URL
+        engine = SearchEngine.__new__(SearchEngine)
+        engine.rss_url = DEFAULT_RSS_URL
+        engine.client = engine.last_error = None
+        engine.index_manifest = dict(cache_version=CACHE_VERSION, rss_url=DEFAULT_RSS_URL)
+        feed = [dict(episode_id=str(i), title=str(i), episode_url="https://example.org",
+                     published="2026-01-01", transcript_text="Original discussion.") for i in range(2)]
+        engine.episodes = [engine._index_episode(dict(ep)) for ep in feed]
+        engine.chunks = [c for ep in engine.episodes for c in ep["chunks"]]
+        engine.search("discussion")
+        with patch.object(SearchEngine, "_load_cache", side_effect=AssertionError), \
+                patch.object(SearchEngine, "_save_cache") as save, \
+                patch.object(SearchEngine, "_fetch_feed_episodes", return_value=feed) as fetch:
+            fresh = engine.refreshed()
+            self.assertIsNone(fresh.last_error)
+            self.assertIs(fresh.chunks, engine.chunks)
+            self.assertIs(fresh._passage_terms, engine._passage_terms)
+            save.assert_not_called()
+            feed[0]["transcript_text"] = "Updated transcript."
+            updated = fresh.refreshed()
+            save.assert_called_once()
+            self.assertIs(updated.episodes[1], engine.episodes[1])
+            self.assertTrue(updated.search("updated")["sources"])
+            self.assertFalse(engine.search("updated")["sources"])
+            fetch.side_effect = OSError("offline")
+            failed = updated.refreshed()
+            self.assertTrue(failed.last_error)
+            self.assertIs(failed.chunks, updated.chunks)
+            self.assertIsNone(updated.last_error)
+
     def test_new_episode_and_backfill_then_no_changes_and_outage(self):
         import tempfile
         from pathlib import Path
