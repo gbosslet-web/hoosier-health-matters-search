@@ -50,16 +50,18 @@ class ArchiveTests(unittest.TestCase):
         response = self.engine.client.responses.create.return_value
         claim = dict(sentence="The program helps with summer groceries.", source=1,
                      quote="SUN Bucks helps with summer groceries.")
-        response.output_text = json.dumps({"claims": [claim, claim]})
+        response.output_text = json.dumps({"claims": [claim, claim], "supported": [True]})
         self.assertEqual(self.engine.search("What for?", "SUN Bucks")["answer"],
                          "The program helps with summer groceries. [1]")
-        response.output_text = json.dumps({"claims": [dict(claim, source=9), claim]})
+        response.output_text = json.dumps({"claims": [dict(claim, source=9), claim], "supported": [True]})
         self.assertEqual(self.engine.search("SUN Bucks")["answer"],
                          "The program helps with summer groceries. [1]")
+        response.output_text = json.dumps({"claims": [claim], "supported": [False]})
+        self.assertEqual(self.engine.search("SUN Bucks")["answer"], NO_EVIDENCE)
         for change in [dict(source=9), dict(quote="This quote was never in the transcript."),
                        dict(sentence="It provides $550 for groceries."), dict(source=True),
                        dict(sentence="The Martian hospital opened.")]:
-            response.output_text = json.dumps({"claims": [dict(claim, **change)]})
+            response.output_text = json.dumps({"claims": [dict(claim, **change)], "supported": [True]})
             self.assertEqual(self.engine.search("SUN Bucks")["answer"], NO_EVIDENCE)
         for result in ["Unsupported [1].", "{}", '{"claims":[]}']:
             response.output_text = result
