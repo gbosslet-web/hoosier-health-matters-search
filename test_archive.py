@@ -41,3 +41,54 @@ class ArchiveTests(unittest.TestCase):
         ep = self.engine._index_episode(dict(episode_id="b", title="Test", transcript_text="words " * 200))
         create.assert_called_once()
         self.assertEqual([c["embedding"] for c in ep["chunks"]], [[1], [2]])
+
+
+class RefreshTests(unittest.TestCase):
+    def test_new_episode_and_backfill_then_no_changes_and_outage(self):
+        import tempfile
+        from pathlib import Path
+
+        def item(number, transcript=False):
+            link = f'<podcast:transcript url="https://www.buzzsprout.com/2446815/{number}/transcript"/>' if transcript else ""
+            return (f"<item><guid>{number}</guid><title>Episode {number}</title>"
+                    f"<link>https://example.org/{number}</link><description>Show notes</description>"
+                    f"<pubDate>Fri, 28 Mar 2025 10:00:00 GMT</pubDate>{link}</item>")
+
+        def feed(items):
+            return ('<rss xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel>'
+                    + items + '</channel></rss>').encode()
+
+        with tempfile.TemporaryDirectory() as folder, patch("episode_index.DATA_DIR", Path(folder)), \
+                patch("episode_index.CACHE_PATH", Path(folder)/"test.json"), \
+                patch("episode_index.OPENAI_CONFIGURED", False), patch("episode_index.fetch_bytes") as fetch:
+            fetch.return_value = feed(item(1) + item(2))
+            engine = SearchEngine()
+            self.assertEqual(len(engine.episodes), 2)
+            updated = feed(item(3) + item(2) + item(1, True))
+            fetch.side_effect = [updated, b"Tracey (01:02) backfill example " * 30]
+            with patch.object(engine, "_index_episode", wraps=engine._index_episode) as index:
+                engine.refresh()
+                self.assertIsNone(engine.last_error)
+                self.assertEqual(index.call_count, 2)
+                self.assertEqual(engine.search("backfill")["sources"][0]["episode_id"], "1")
+                fetch.side_effect = [updated]
+                engine.refresh()
+                self.assertIsNone(engine.last_error)
+                self.assertEqual(index.call_count, 2)
+            for failure in (feed(""), OSError("offline")):
+                fetch.side_effect = [failure]
+                engine.refresh()
+                self.assertTrue(engine.last_error)
+                self.assertEqual(len(engine.episodes), 3)
+                self.assertTrue(engine.search("backfill")["sources"])
+
+    def test_guest_dates_include_notes_but_skip_mentions(self):
+        engine = SearchEngine.__new__(SearchEngine)
+        engine.episodes = [
+            dict(title="First", summary_text="A deep dive with attorney Jane Hartsock."),
+            dict(title="Preview", summary_text="Next week: Interview with Jane Hartsock."),
+            dict(title="Second", summary_text="Interview with Jane Hartsock."),
+            dict(title="Mention", summary_text="Thanks to Jane Hartsock."),
+        ]
+        answer = engine.search("when have we had jane hartsock on the show?")
+        self.assertEqual([s["title"] for s in answer["sources"]], ["First", "Second"])
