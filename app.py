@@ -370,6 +370,7 @@ def main() -> None:
         with st.spinner("Looking through episodes…"):
             result = engine.search(question, previous)
         history.append((question, result))
+        st.rerun()
 
     for question, result in history:
         with st.chat_message("user"):
