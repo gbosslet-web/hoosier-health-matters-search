@@ -767,6 +767,11 @@ class SearchEngine:
         dates = self._guest_dates(normalize_space(query))
         if dates:
             return dates
+        if (re.search(r"\b(?:should|can|must|could) (?:i|my child|my baby)\b", query, re.I)
+                and re.search(r"\b(?:vaccin\w*|shots?|medications?|medicine|doses?|treatment|pills?|drug|prescription)\b", query, re.I)):
+            return dict(answer="I can’t recommend personal medical care. Ask a clinician about your situation. "
+                               "I can help find what the podcast discussed about this topic.",
+                        sources=[], matched_episodes=[], support_note=None)
         normalized_query = normalize_space(f"{previous} {query}")
         intent = self._interpret_query(normalized_query)
         topic = intent["intent"] == "topic_search"
@@ -790,7 +795,21 @@ class SearchEngine:
             supporting_chunks = [c for c in supporting_chunks if c["episode_id"] in ranked]
         else:
             top_episodes = self._retrieve_episodes(normalized_query, intent, [])[:4]
-            supporting_chunks = self._retrieve_chunks(normalized_query, top_episodes, [])
+            if intent["intent"] == "episode_lookup" and top_episodes:
+                remainder = re.sub(r"\b(?:season|episode|ep)\s+\d+\b", "", normalized_query, flags=re.I)
+                if not subject_terms(remainder):
+                    labels = [f"{format_episode_label(e)} ({e.get('published') or 'date unknown'})"
+                              for e in top_episodes]
+                    return dict(answer="\n\n".join(labels), sources=[], matched_episodes=top_episodes,
+                                support_note=None)
+                # Episode numbers constrain metadata, never evidence within a transcript.
+                required = subject_terms(remainder)
+                ids = {e["episode_id"] for e in top_episodes}
+                eligible = {id(c) for c in self.chunks if c["episode_id"] in ids
+                            and required <= subject_terms(c["chunk_text"])}
+                supporting_chunks = self._retrieve_chunks(remainder, top_episodes, [], eligible)
+            else:
+                supporting_chunks = self._retrieve_chunks(normalized_query, top_episodes, [])
         top_episodes = self._attach_episode_support(top_episodes, supporting_chunks, normalized_query, intent)
         answer_chunks = [
             chunk for chunk in supporting_chunks if chunk.get("source") in {"rss", "transcribed"}
@@ -1251,6 +1270,8 @@ class SearchEngine:
             "Check the specific subject and assumptions of the question, not just related terms. "
             "If a premise is unverified, the exact answer is missing, or the request is for personal "
             "medical advice, return {\"claims\":[]}. Do not guess or substitute another topic. "
+            "For a when/date question the quote must say when the event occurred. A proposal or "
+            "pending approval is not evidence that it happened. Return empty claims if unknown. "
             "Prefer the latest relevant passage. Avoid repeated claims. "
             + ("Answer only the latest question with ONE claim in the earlier topic's context."
                if followup else "Use at most two claims.")
@@ -1287,6 +1308,14 @@ class SearchEngine:
                 numbers = set(re.findall(r"\b[0-9]+(?:[.,][0-9]+)*\b", sentence))
                 if not numbers <= set(re.findall(r"\b[0-9]+(?:[.,][0-9]+)*\b", quote)):
                     continue
+                latest = query.split("Latest question:")[-1].strip()
+                if re.match(r"(when|what date|on what date)\b", latest, re.I):
+                    if not re.search(r"\b(?:19\d{2}|20\d{2}|january|february|march|april|may|june|july|"
+                                     r"august|september|october|november|december|yesterday|today|"
+                                     r"last (?:week|month|year))\b", sentence, re.I):
+                        continue
+                    if re.search(r"\b(?:pending|still needs?|needs? approval|must approve|awaiting)\b", sentence, re.I):
+                        continue
                 lines.append(f"{sentence} [{ref}]")
             return " ".join(lines) or NO_EVIDENCE
         except (ValueError, KeyError, TypeError, AttributeError):
