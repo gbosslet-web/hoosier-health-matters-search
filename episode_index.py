@@ -739,6 +739,12 @@ class SearchEngine:
         answer_chunks = [
             chunk for chunk in supporting_chunks if chunk.get("source") in {"rss", "transcribed"}
         ][:6]
+        if previous:
+            # Prefer passages that still mention the original subject for short follow-ups.
+            topic = set(tokenize(previous.split("?")[0]))
+            focused = [c for c in answer_chunks if topic.intersection(tokenize(c["chunk_text"]))]
+            if focused:
+                answer_chunks = focused
         question = f"Previous questions: {previous}\nLatest question: {query}" if previous else query
         answer = self._answer_query(question, intent, top_episodes, answer_chunks)
         support_note = None
@@ -1197,6 +1203,8 @@ class SearchEngine:
             "Write up to three short sentences. End each factual sentence with a passage number "
             "like [1]. If evidence is insufficient, reply only INSUFFICIENT."
         )
+        if query.startswith("Previous questions:"):
+            prompt += " Answer the follow-up in exactly one sentence about the original subject only."
         try:
             response = self.client.responses.create(
                 model=ANSWER_MODEL,
