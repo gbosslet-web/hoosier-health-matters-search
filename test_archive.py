@@ -14,6 +14,24 @@ class ArchiveTests(unittest.TestCase):
             transcript_text="SUN Bucks helps with summer groceries.", season=2, episode_number=5))]
         self.engine.chunks = self.engine.episodes[0]["chunks"]
 
+    def test_exact_episode_uses_metadata_only(self):
+        self.engine.client = Mock()
+        r = self.engine.search("Season 2 Episode 5")
+        self.assertIn("Season 2, Episode 5: SUN Bucks", r["answer"])
+        self.engine.client.responses.create.assert_not_called()
+        self.assertFalse(self.engine.search("Season 2 Episode 5 Martian hospital")["sources"])
+
+    def test_personal_advice(self):
+        self.assertIn("clinician", self.engine.search("Should I get a flu vaccine?")["answer"])
+
+    def test_pending_is_not_a_date(self):
+        self.engine.client = Mock()
+        quote = "USDA approval for the 2027 application is pending."
+        self.engine.chunks[0]["chunk_text"] = quote
+        self.engine.client.responses.create.return_value.output_text = json.dumps({
+            "claims": [dict(sentence=quote, source=1, quote=quote)]})
+        self.assertEqual(self.engine.search("When did USDA approve the application?")["answer"], NO_EVIDENCE)
+
     def test_missing_number(self):
         self.assertFalse(self.engine.search("Season 99 episode 5")["matched_episodes"])
 
