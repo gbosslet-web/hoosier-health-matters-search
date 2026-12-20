@@ -33,3 +33,11 @@ class ArchiveTests(unittest.TestCase):
         self.assertEqual(self.engine.search("What for?", "SUN Bucks")["answer"], response.output_text)
         response.output_text = "Unsupported [9]."
         self.assertNotIn("Unsupported", self.engine.search("SUN Bucks")["answer"])
+
+    def test_batch_preserves_passage_order(self):
+        self.engine.client = Mock()
+        create = self.engine.client.embeddings.create
+        create.return_value.data = [Mock(index=1, embedding=[2]), Mock(index=0, embedding=[1])]
+        ep = self.engine._index_episode(dict(episode_id="b", title="Test", transcript_text="words " * 200))
+        create.assert_called_once()
+        self.assertEqual([c["embedding"] for c in ep["chunks"]], [[1], [2]])
