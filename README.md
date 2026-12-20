@@ -61,10 +61,9 @@ python build_index.py --incremental
 
 ## Transcript fallback behavior
 
-- The app first looks for transcript-like text in RSS fields such as transcript, summary, HTML content, and description fields.
-- If a transcript is missing and `OPENAI_API_KEY` is available, it downloads the episode audio and sends it to OpenAI transcription.
-- The resulting transcript is chunked, embedded, and stored locally so the next search is fast.
-- If no transcript is available and transcription is not possible, the app falls back to indexing the episode summary text, but search quality will be lower.
+The importer reads explicit transcript text and linked Buzzsprout HTML transcripts. Summaries and timelines support episode discovery only. Set `HHM_TRANSCRIBE_MISSING=1` to opt into paid transcription for missing episodes with an API key. This does not upload anything to Buzzsprout.
+
+Use **Refresh archive** after publishing additional transcripts. With no API key, the app offers keyword search and direct passages. With a key, answers reference numbered transcript passages. Expand a number to check the source and open the episode. The last two questions provide context for follow-ups. **New search** clears that context.
 
 ## Retrieval design
 
