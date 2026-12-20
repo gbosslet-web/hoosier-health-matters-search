@@ -1246,7 +1246,7 @@ class SearchEngine:
             "Return a JSON object with claims, an array of objects with sentence, source (integer), "
             "and quote (one exact continuous transcript substring of 6 to 45 words, no ellipses). "
             "Each sentence must be a short paraphrase fully supported by its own quote. "
-            "Use the transcript body only. Do not cite titles as evidence or add numbers, names, "
+            "Keep each claim independent and use exactly the same number formatting as the quote. Use the transcript body only. Do not cite titles as evidence or add numbers, names, "
             "dates or causes absent from the quote. Do not include citation markers in sentence. "
             "Check the specific subject and assumptions of the question, not just related terms. "
             "If a premise is unverified, the exact answer is missing, or the request is for personal "
@@ -1270,22 +1270,25 @@ class SearchEngine:
                 return NO_EVIDENCE
             lines = []
             for claim in claims[:1 if followup else 2]:
-                ref = claim["source"]
+                if not isinstance(claim, dict) or not all(isinstance(claim.get(field), str)
+                                                          for field in ("sentence", "quote")):
+                    continue
+                ref = claim.get("source")
                 if type(ref) is not int or not 1 <= ref <= len(chunks):
-                    return NO_EVIDENCE
+                    continue
                 passage = normalize_space(chunks[ref-1]["chunk_text"])
                 quote = normalize_space(claim["quote"])
                 sentence = normalize_space(claim["sentence"])
                 if (not sentence or "[" in sentence or len(quote.split()) < 6
                         or quote.casefold() not in passage.casefold()):
-                    return NO_EVIDENCE
+                    continue
                 if not subject_terms(sentence).intersection(subject_terms(quote)):
-                    return NO_EVIDENCE
+                    continue
                 numbers = set(re.findall(r"\b[0-9]+(?:[.,][0-9]+)*\b", sentence))
                 if not numbers <= set(re.findall(r"\b[0-9]+(?:[.,][0-9]+)*\b", quote)):
-                    return NO_EVIDENCE
+                    continue
                 lines.append(f"{sentence} [{ref}]")
-            return " ".join(lines)
+            return " ".join(lines) or NO_EVIDENCE
         except (ValueError, KeyError, TypeError, AttributeError):
             return NO_EVIDENCE
 
