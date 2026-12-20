@@ -1,11 +1,9 @@
 from html import escape
 
 import streamlit as st
-from openai import OpenAI
+
 
 from episode_index import (
-    CACHE_VERSION,
-    DEFAULT_RSS_URL,
     OPENAI_CONFIGURED,
     SearchEngine,
     format_episode_label,
@@ -27,42 +25,16 @@ def render_styles() -> None:
     st.markdown(
         """
         <style>
-        :root {
-            --surface: rgba(255, 255, 255, 0.84);
-            --surface-strong: rgba(255, 255, 255, 0.96);
-            --border: rgba(15, 23, 42, 0.08);
-            --text: #0f172a;
-            --muted: #475569;
-            --accent: #0f766e;
-            --accent-soft: rgba(15, 118, 110, 0.12);
-            --shadow: 0 18px 45px rgba(15, 23, 42, 0.12);
-        }
-
-        @media (prefers-color-scheme: dark) {
-            :root {
-                --surface: rgba(15, 23, 42, 0.72);
-                --surface-strong: rgba(15, 23, 42, 0.88);
-                --border: rgba(148, 163, 184, 0.2);
-                --text: #e5eef8;
-                --muted: #c5d3e1;
-                --accent: #5eead4;
-                --accent-soft: rgba(94, 234, 212, 0.12);
-                --shadow: 0 18px 45px rgba(2, 6, 23, 0.45);
-            }
-        }
-
+        /* Let Streamlit pair its own foreground and background in either theme. */
         .stApp {
-            background:
-                radial-gradient(circle at top, rgba(20, 184, 166, 0.16), transparent 32%),
-                linear-gradient(180deg, rgba(248, 250, 252, 0.94), rgba(241, 245, 249, 0.98));
-        }
-
-        @media (prefers-color-scheme: dark) {
-            .stApp {
-                background:
-                    radial-gradient(circle at top, rgba(45, 212, 191, 0.14), transparent 34%),
-                    linear-gradient(180deg, rgba(2, 6, 23, 0.98), rgba(15, 23, 42, 1));
-            }
+            --surface: var(--secondary-background-color, transparent);
+            --surface-strong: var(--secondary-background-color, transparent);
+            --border: rgba(128, 128, 128, 0.3);
+            --text: inherit;
+            --muted: inherit;
+            --accent: inherit;
+            --accent-soft: rgba(20, 184, 166, 0.12);
+            --shadow: none;
         }
 
         .main .block-container {
@@ -207,33 +179,23 @@ def render_styles() -> None:
     )
 
 
-@st.cache_resource(show_spinner=False, ttl=300)
+@st.cache_resource(show_spinner="Checking Buzzsprout for archive updates…", ttl=900)
 def get_public_engine() -> SearchEngine:
-    # Reload the prepared index for the updated follow-up retrieval logic.
-    engine = SearchEngine.__new__(SearchEngine)
-    engine.rss_url = DEFAULT_RSS_URL
-    engine.client = OpenAI() if OPENAI_CONFIGURED else None
-    cache = engine._load_cache()
-    engine.episodes = cache.get("episodes", [])
-    engine.chunks = [chunk for episode in engine.episodes for chunk in episode.get("chunks", [])]
-    engine.index_manifest = cache.get(
-        "manifest",
-        {
-            "rss_url": DEFAULT_RSS_URL,
-            "last_indexed_at": None,
-            "episode_count": len(engine.episodes),
-            "openai_enabled": OPENAI_CONFIGURED,
-        },
-    )
-    engine.last_error = None
-    if not engine.episodes or engine.index_manifest.get("cache_version") != CACHE_VERSION:
-        engine.refresh(force=False)
-    return engine
-
-
-@st.cache_resource(show_spinner=False)
-def get_admin_engine() -> SearchEngine:
     return SearchEngine()
+
+
+@st.fragment(run_every=60)
+def archive_status() -> None:
+    engine = get_public_engine()
+    count = len(engine.episodes)
+    transcripts = sum(bool(e.get("transcript_text")) for e in engine.episodes)
+    st.caption(f"{count} episodes · {transcripts} transcripts. "
+               "Topic answers use transcripts. Guest dates can also come from show notes.")
+    checked = engine.index_manifest.get("last_indexed_at")
+    if checked:
+        st.caption(f"Last synced {checked[:10]} at {checked[11:16]} UTC · Checks every 15 minutes while open")
+    if engine.last_error:
+        st.warning("Buzzsprout sync failed. Showing the last available archive. We’ll retry automatically.")
 
 
 def is_admin_mode() -> bool:
@@ -313,12 +275,11 @@ def render_sidebar(engine: SearchEngine) -> None:
                 "Set `OPENAI_API_KEY` to enable embeddings, answer generation, and semantic search."
             )
         if st.button("Refresh archive", use_container_width=True):
-            engine.refresh(force=False)
-            st.cache_resource.clear()
+            get_public_engine.clear()
             st.rerun()
         if st.button("Full rebuild", use_container_width=True):
             engine.refresh(force=True)
-            st.cache_resource.clear()
+            get_public_engine.clear()
             st.rerun()
         with st.expander("Search examples"):
             st.markdown(
@@ -337,16 +298,15 @@ def render_sidebar(engine: SearchEngine) -> None:
 def main() -> None:
     render_styles()
     admin_mode = is_admin_mode()
-    engine = get_admin_engine() if admin_mode else get_public_engine()
+    engine = get_public_engine()
     if admin_mode:
         render_sidebar(engine)
 
     st.image(str(get_logo_path()), width=92)
     st.title("Ask Hoosier Health Matters")
-    missing = [e for e in engine.episodes if not e.get("transcript_text")]
-    st.caption(f"{len(engine.episodes)} episodes · {len(engine.episodes)-len(missing)} transcripts. "
-               "Answers draw on transcripts. Show notes also help locate episodes.")
+    archive_status()
     if admin_mode:
+        missing = [e for e in engine.episodes if not e.get("transcript_text")]
         with st.expander(f"{len(missing)} episodes without transcripts"):
             for episode in missing:
                 st.text(format_episode_label(episode))
@@ -382,6 +342,8 @@ def main() -> None:
                 with st.expander(f"[{i}] {format_episode_label(source)}",
                                  expanded=i == 1 and not OPENAI_CONFIGURED):
                     st.caption(source.get("published") or "Date unknown")
+                    if source.get("source") == "summary":
+                        st.caption("Show notes · guest listing")
                     st.text(source["chunk_text"])
                     if source.get("episode_url"):
                         st.link_button("Listen to episode", source["episode_url"])
