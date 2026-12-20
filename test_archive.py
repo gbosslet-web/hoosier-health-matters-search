@@ -14,6 +14,33 @@ class ArchiveTests(unittest.TestCase):
             transcript_text="SUN Bucks helps with summer groceries.", season=2, episode_number=5))]
         self.engine.chunks = self.engine.episodes[0]["chunks"]
 
+    def test_explanation_lookup(self):
+        passage = "Tell us what Medicaid is. Medicaid provides coverage for eligible people."
+        self.engine.chunks[0]["chunk_text"] = passage
+        self.engine.client = Mock()
+        for question in ("which episode do we explain how medicaid works?",
+                         "Where did we explain what Medicaid is?",
+                         "What episode explains Medicaid?"):
+            result = self.engine.search(question)
+            self.assertIn("Season 2, Episode 5", result["answer"])
+            self.assertIn("Medicaid provides coverage for eligible people.", result["answer"])
+            self.assertEqual(result["sources"][0]["chunk_text"], passage)
+        self.engine.client.responses.create.assert_not_called()
+        self.engine.client.embeddings.create.assert_not_called()
+
+    def test_explanation_requires_subject_and_answer(self):
+        question = "Which episode explains how SUN Bucks works?"
+        chunk = self.engine.chunks[0]
+        for passage in ("We mentioned SUN Bucks.", "What is SUN Bucks? I have no idea.",
+                        "What is SUN Bucks? It is a myth that SUN Bucks covers every purchase."):
+            chunk["chunk_text"] = passage
+            self.assertIsNone(self.engine._find_explainer(question))
+        chunk["chunk_text"] = "What is SUN Bucks? SUN Bucks helps with summer groceries."
+        self.assertIsNotNone(self.engine._find_explainer(question))
+        self.assertIsNone(self.engine._find_explainer(question.replace("Bucks", "Bucks on Mars")))
+        chunk["source"] = "summary"
+        self.assertIsNone(self.engine._find_explainer(question))
+
     def test_exact_episode_uses_metadata_only(self):
         self.engine.client = Mock()
         r = self.engine.search("Season 2 Episode 5")

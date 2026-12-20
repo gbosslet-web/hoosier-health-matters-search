@@ -763,6 +763,40 @@ class SearchEngine:
                         sources=sources, matched_episodes=episodes, support_note=None)
         return None
 
+    def _find_explainer(self, query: str):
+        """Locate a recorded explanation by pairing its introduction with the answer."""
+        match = re.fullmatch(
+            r"(?:(?:in )?(?:which|what) episode|where|when) "
+            r"(?:(?:do|did|does|have) (?:we|you|they|the hosts) )?"
+            r"(?:explain(?:s|ed)?|break down|broke down|talk about|discuss(?:ed)?) "
+            r"(?:how (.+?) works?|what (.+?) (?:is|are)|(.+?))",
+            normalize_space(query).rstrip("?.!"), re.I)
+        if not match:
+            return None
+        subject = next(group for group in match.groups() if group)
+        if not subject_terms(subject) or len(subject.split()) > 8:
+            return None
+        # Keep the full subject, including qualifiers. A mention alone isn't evidence.
+        term = re.escape(subject)
+        lead = re.compile(rf"\b(?:what {term} (?:is|are)|what (?:is|are) {term}|"
+                          rf"how {term} works?|how (?:does|do) {term} work)\b", re.I)
+        definition = re.compile(
+            rf"(?<=[.!?] ){term} (?:provides?|covers?|helps?|pays? for|allows?|works? by|"
+            rf"(?:is|are) (?:a|an|the)) [^.!?]{{15,240}}[.!]", re.I)
+        for chunk in self.chunks:
+            if chunk["source"] not in ("rss", "transcribed"):
+                continue
+            text = chunk["chunk_text"]
+            for intro in lead.finditer(text):
+                evidence = definition.search(text, intro.end())
+                if not evidence or evidence.start() - intro.end() > 180:
+                    continue
+                episode = next(e for e in self.episodes if e["episode_id"] == chunk["episode_id"])
+                date = f" ({episode['published']})" if episode.get("published") else ""
+                answer = f"{format_episode_label(episode)}{date}\n\n“{evidence.group()}” [1]"
+                return dict(answer=answer, sources=[chunk], matched_episodes=[episode], support_note=None)
+        return None
+
     def search(self, query: str, previous: str = "") -> dict[str, Any]:
         dates = self._guest_dates(normalize_space(query))
         if dates:
@@ -772,6 +806,10 @@ class SearchEngine:
             return dict(answer="I can’t recommend personal medical care. Ask a clinician about your situation. "
                                "I can help find what the podcast discussed about this topic.",
                         sources=[], matched_episodes=[], support_note=None)
+        if not previous:
+            explanation = self._find_explainer(query)
+            if explanation:
+                return explanation
         normalized_query = normalize_space(f"{previous} {query}")
         intent = self._interpret_query(normalized_query)
         topic = intent["intent"] == "topic_search"
