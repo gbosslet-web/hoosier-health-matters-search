@@ -41,6 +41,34 @@ class ArchiveTests(unittest.TestCase):
         chunk["source"] = "summary"
         self.assertIsNone(self.engine._find_explainer(question))
 
+    def test_semantic_locator_without_word_overlap(self):
+        self.engine.chunks[0]["embedding"] = [1, 0]
+        self.engine.client = Mock()
+        self.engine.client.embeddings.create.return_value.data = [Mock(embedding=[1, 0])]
+        quote = "SUN Bucks helps with summer groceries."
+        claim = dict(sentence=quote, source=1, quote=quote)
+        reply = self.engine.client.responses.create.return_value
+        reply.output_text = json.dumps({"claims": [claim], "supported": [True]})
+        q = "Which episode covered feeding children during school vacation?"
+        r = self.engine.search(q)
+        self.assertIn("Season 2, Episode 5", r["answer"])
+        self.assertIn(quote, r["answer"])
+        self.assertEqual(len(r["sources"]), 1)
+        reply.output_text = json.dumps({"claims": [claim], "supported": [False]})
+        r = self.engine.search(q)
+        self.assertEqual(r["answer"], NO_EVIDENCE)
+        self.assertFalse(r["sources"])
+        self.assertFalse(r["matched_episodes"])
+
+    def test_semantic_matches_respect_episode_and_transcript_scope(self):
+        c = self.engine.chunks[0]
+        c["embedding"] = [0, 1]
+        self.engine.chunks.extend([dict(c, episode_id="other", embedding=[1, 0]),
+                                   dict(c, source="summary", embedding=[1, 0])])
+        self.engine.client = Mock()
+        self.engine.client.embeddings.create.return_value.data = [Mock(embedding=[1, 0])]
+        self.assertFalse(self.engine._rank_passages("tuition", self.engine.episodes))
+
     def test_exact_episode_uses_metadata_only(self):
         self.engine.client = Mock()
         r = self.engine.search("Season 2 Episode 5")
