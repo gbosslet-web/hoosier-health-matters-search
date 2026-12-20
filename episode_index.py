@@ -685,20 +685,24 @@ class SearchEngine:
     def refresh(self, force: bool = False) -> None:
         cache = self._load_cache()
         try:
-            feed_episodes = self._fetch_feed_episodes()
             needs_full_rebuild = force or self._cache_needs_full_rebuild(cache)
+            previous = {} if needs_full_rebuild else {
+                e["episode_id"]: e for e in cache["episodes"]
+            }
+            feed_episodes = self._fetch_feed_episodes(previous)
+            if not feed_episodes:
+                raise ValueError("Buzzsprout returned an empty feed")
 
             if needs_full_rebuild:
                 indexed_episodes = [self._index_episode(episode) for episode in feed_episodes]
             else:
-                cached_by_id = {episode["episode_id"]: episode for episode in cache["episodes"]}
                 indexed_episodes = []
                 for episode in feed_episodes:
-                    cached = cached_by_id.get(episode["episode_id"])
+                    cached = previous.get(episode["episode_id"])
                     if self._episode_needs_refresh(episode, cached):
                         indexed_episodes.append(self._index_episode(episode))
                     else:
-                        indexed_episodes.append(cached)
+                        indexed_episodes.append(dict(cached, transcript_url=episode.get("transcript_url")))
 
             self.episodes = indexed_episodes
             self.chunks = [chunk for episode in self.episodes for chunk in episode.get("chunks", [])]
@@ -727,7 +731,43 @@ class SearchEngine:
                 },
             )
 
+    def _guest_dates(self, query: str):
+        match = re.search(
+            r"\b(?:had|hosted|interview(?:ed)?|was|did(?! we))\s+(?:dr\.?\s+)?"
+            r"([a-z'.-]+(?:\s+[a-z'.-]+){1,3}?)"
+            r"(?:\s+(?:on(?: the (?:show|podcast))?|appear|join us|interviewed|a guest))?[?.!]*$",
+            query, re.I,
+        )
+        if not match or not re.search(r"^(?:when|how many times|(?:in )?(?:what|which) episodes?)\b", query, re.I):
+            return None
+        name = match[1]
+        if name.lower().startswith(("we ", "the ", "they ", "you ")):
+            return None
+        appearance = re.compile(
+            r"\b(?:interview(?:ed)?|guest|joined by|joins? us|with|welcom(?:e|ed))\b"
+            r"[^.!?]{0,75}\b" + re.escape(name) + r"\b", re.I,
+        )
+        sources = []
+        episodes = []
+        lines = []
+        for episode in sorted(self.episodes, key=lambda e: e.get("published") or ""):
+            notes = episode.get("summary_text", "")
+            evidence = appearance.search(notes)
+            if not evidence or re.search(r"next (?:week|episode)|upcoming", notes[max(0,evidence.start()-60):evidence.end()], re.I):
+                continue
+            episodes.append(dict(episode, match_reason="Guest listed in show notes"))
+            sources.append({k: episode.get(k) for k in ("title", "season", "episode_number", "published", "episode_url", "episode_id")})
+            sources[-1].update(source="summary", chunk_text=notes[max(0,evidence.start()-80):evidence.end()+140])
+            lines.append(f"{episode.get('published') or 'Undated'} · {format_episode_label(episode)} [{len(sources)}]")
+        if lines:
+            return dict(answer="The show notes list these appearances:\n\n" + "\n\n".join(lines),
+                        sources=sources, matched_episodes=episodes, support_note=None)
+        return None
+
     def search(self, query: str, previous: str = "") -> dict[str, Any]:
+        dates = self._guest_dates(normalize_space(query))
+        if dates:
+            return dates
         normalized_query = normalize_space(f"{previous} {query}")
         intent = self._interpret_query(normalized_query)
         query_embedding = self._embed_text(normalized_query) if self.client else []
@@ -818,7 +858,9 @@ class SearchEngine:
     def _save_cache(self) -> None:
         DATA_DIR.mkdir(parents=True, exist_ok=True)
         payload = {"manifest": self.index_manifest, "episodes": self.episodes}
-        CACHE_PATH.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        with tempfile.NamedTemporaryFile(mode="w", dir=DATA_DIR, delete=False, encoding="utf-8") as f:
+            json.dump(payload, f)
+        Path(f.name).replace(CACHE_PATH)
 
     def _cache_needs_full_rebuild(self, cache: dict[str, Any]) -> bool:
         if not cache:
@@ -840,20 +882,19 @@ class SearchEngine:
             for chunk in episode.get("chunks", []):
                 if not chunk.get("chunk_text"):
                     return True
-                if self.client and not chunk.get("embedding"):
-                    return True
         return False
 
     def _episode_needs_refresh(self, fresh: dict[str, Any], cached: dict[str, Any] | None) -> bool:
         if not cached:
             return True
-        tracked_fields = ["title", "published", "episode_url", "audio_url", "season", "episode_number"]
+        tracked_fields = ["title", "published", "episode_url", "audio_url", "season", "episode_number",
+                          "summary_text", "duration_seconds"]
         for field in tracked_fields:
             if fresh.get(field) != cached.get(field):
                 return True
-        if fresh.get("transcript_text") != cached.get("transcript_text") and fresh.get("transcript_text"):
+        if fresh.get("transcript_text") != cached.get("transcript_text") and (fresh.get("transcript_text") or cached.get("transcript_source") == "rss"):
             return True
-        if not cached.get("transcript_text"):
+        if not cached.get("transcript_text") and self.client and os.getenv("HHM_TRANSCRIBE_MISSING") == "1":
             return True
         if not cached.get("chunks"):
             return True
@@ -861,7 +902,7 @@ class SearchEngine:
             return True
         return False
 
-    def _fetch_feed_episodes(self) -> list[dict[str, Any]]:
+    def _fetch_feed_episodes(self, previous=None) -> list[dict[str, Any]]:
         rss_xml = fetch_bytes(self.rss_url, timeout=30)
         root = ET.fromstring(rss_xml)
         channel = root.find("channel")
@@ -882,7 +923,6 @@ class SearchEngine:
             content_html = item.findtext("content:encoded", default="", namespaces=ns)
             content_text = strip_html(content_html)
             subtitle = strip_html(item.findtext("itunes:subtitle", default="", namespaces=ns))
-            transcript_text = self._extract_transcript_from_item(item, ns)
             published, published_iso = parse_pub_date(item.findtext("pubDate", default=""))
             duration_seconds = parse_duration_seconds(item.findtext("itunes:duration", default="", namespaces=ns))
             season, episode_number = extract_episode_numbers(title, subtitle, " ".join([description, content_text]))
@@ -893,6 +933,18 @@ class SearchEngine:
             enclosure = item.find("enclosure")
             audio_url = enclosure.attrib.get("url", "").strip() if enclosure is not None else ""
             episode_id = guid or f"{published}-{normalize_key(title)}"
+            cached = (previous or {}).get(episode_id, {})
+            links = item.findall("podcast:transcript", ns) + item.findall("transcript")
+            transcript_url = next((n.get("url") for n in links if n.get("url", "").endswith("/transcript")), None)
+            if (transcript_url and transcript_url == cached.get("transcript_url")
+                    and cached.get("transcript_source") == "rss" and cached.get("transcript_text")):
+                transcript_text = cached["transcript_text"]
+            else:
+                transcript_text = self._extract_transcript_from_item(item, ns)
+                if not transcript_text and transcript_url and cached.get("transcript_source") == "rss":
+                    # Retain the prior passage on a transient fetch error and retry next poll.
+                    transcript_text = cached.get("transcript_text", "")
+                    transcript_url = None
             derived_episode_url = derive_buzzsprout_episode_url_from_audio(audio_url)
             summary_text = normalize_space(" ".join(part for part in [subtitle, description, content_text] if part))
             timeline_text = summary_text if is_timeline_notes(summary_text) else ""
@@ -911,6 +963,7 @@ class SearchEngine:
                     "summary_text": summary_text,
                     "timeline_text": timeline_text,
                     "transcript_text": transcript_text,
+                    "transcript_url": transcript_url,
                 }
             )
         episodes.sort(key=lambda episode: episode.get("published") or "", reverse=True)
