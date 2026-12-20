@@ -46,13 +46,14 @@ class ArchiveTests(unittest.TestCase):
         self.engine.client = Mock()
         self.engine.client.embeddings.create.return_value.data = [Mock(embedding=[1, 0])]
         quote = "SUN Bucks helps with summer groceries."
-        claim = dict(sentence=quote, source=1, quote=quote)
+        claim = dict(source=1, quote=quote)
         reply = self.engine.client.responses.create.return_value
         reply.output_text = json.dumps({"claims": [claim], "supported": [True]})
         q = "Which episode covered feeding children during school vacation?"
         r = self.engine.search(q)
         self.assertIn("Season 2, Episode 5", r["answer"])
-        self.assertIn(quote, r["answer"])
+        self.assertIn(quote, r["sources"][0]["chunk_text"])
+        self.assertNotIn(quote, r["answer"])
         self.assertEqual(len(r["sources"]), 1)
         r = self.engine.search("When did we discuss feeding children during school vacation?")
         self.assertIn("Season 2, Episode 5", r["answer"])
