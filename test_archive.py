@@ -1,7 +1,8 @@
+import json
 import unittest
 from unittest.mock import Mock, patch
 import xml.etree.ElementTree as ET
-from episode_index import SearchEngine
+from episode_index import SearchEngine, NO_EVIDENCE
 
 
 class ArchiveTests(unittest.TestCase):
@@ -29,10 +30,40 @@ class ArchiveTests(unittest.TestCase):
         self.engine.client = Mock()
         self.engine.client.embeddings.create.return_value.data = []
         response = self.engine.client.responses.create.return_value
-        response.output_text = "Summer groceries [1]."
-        self.assertEqual(self.engine.search("What for?", "SUN Bucks")["answer"], response.output_text)
-        response.output_text = "Unsupported [9]."
-        self.assertNotIn("Unsupported", self.engine.search("SUN Bucks")["answer"])
+        claim = dict(sentence="The program helps with summer groceries.", source=1,
+                     quote="SUN Bucks helps with summer groceries.")
+        response.output_text = json.dumps({"claims": [claim, claim]})
+        self.assertEqual(self.engine.search("What for?", "SUN Bucks")["answer"],
+                         "The program helps with summer groceries. [1]")
+        for change in [dict(source=9), dict(quote="This quote was never in the transcript."),
+                       dict(sentence="It provides $550 for groceries."), dict(source=True),
+                       dict(sentence="The Martian hospital opened.")]:
+            response.output_text = json.dumps({"claims": [dict(claim, **change)]})
+            self.assertEqual(self.engine.search("SUN Bucks")["answer"], NO_EVIDENCE)
+        for result in ["Unsupported [1].", "{}", '{"claims":[]}']:
+            response.output_text = result
+            self.assertEqual(self.engine.search("SUN Bucks")["answer"], NO_EVIDENCE)
+
+    def test_topic_is_not_a_name(self):
+        self.assertIsNone(self.engine._interpret_query("What did we say about SUN Bucks?")["person_name"])
+
+    def test_unrelated_hospital_rejected_without_api(self):
+        self.engine.client = Mock()
+        self.engine.chunks[0]["chunk_text"] = "A hospital in Indiana plans to open next year."
+        for q in ["When does the Martian hospital open?",
+                  "What did the hosts say about the opening date of the first hospital on Mars?"]:
+            result = self.engine.search(q)
+            self.assertEqual(result["answer"], NO_EVIDENCE)
+            self.assertFalse(result["sources"])
+        self.engine.client.responses.create.assert_not_called()
+        self.engine.client.embeddings.create.assert_not_called()
+
+    def test_followup_requires_both_topics(self):
+        self.engine.chunks[0]["chunk_text"] = "SUN Bucks needs USDA approval for a late application."
+        self.engine.chunks.append(dict(self.engine.chunks[0], chunk_text="Another program needs approval."))
+        result = self.engine.search("What still needed approval?", "SUN Bucks")
+        self.assertEqual(len(result["sources"]), 1)
+        self.assertIn("USDA", result["sources"][0]["chunk_text"])
 
     def test_batch_preserves_passage_order(self):
         self.engine.client = Mock()
