@@ -63,7 +63,7 @@ python build_index.py --incremental
 
 The importer reads explicit transcript text and linked Buzzsprout HTML transcripts. Summaries and timelines support episode discovery only. Set `HHM_TRANSCRIBE_MISSING=1` to opt into paid transcription for missing episodes with an API key. This does not upload anything to Buzzsprout.
 
-Use **Refresh archive** after publishing additional transcripts. With no API key, the app offers keyword search and direct passages. With a key, answers reference numbered transcript passages. Expand a number to check the source and open the episode. The last two questions provide context for follow-ups. **New search** clears that context.
+While open, the app polls the full Buzzsprout RSS feed about every 15 minutes. After idle periods it checks on the next visit once the interval has elapsed. New episode IDs and newly linked transcripts are indexed automatically. For replacements at an unchanged transcript URL use **Full rebuild**. Guest date lookups can cite show notes. With no API key, the app offers keyword search and direct passages. With a key, answers reference numbered transcript passages. Expand a number to check the source and open the episode. The last two questions provide context for follow-ups. **New search** clears that context.
 
 ## Retrieval design
 
