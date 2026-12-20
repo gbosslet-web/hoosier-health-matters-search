@@ -800,6 +800,9 @@ class SearchEngine:
                 if not subject_terms(remainder):
                     labels = [f"{format_episode_label(e)} ({e.get('published') or 'date unknown'})"
                               for e in top_episodes]
+                    if re.search(r"\b(?:discussed|covered|said|summary|summarize|about)\b", query, re.I):
+                        if not any(e.get("transcript_text") for e in top_episodes):
+                            labels.insert(0, "I can only verify the episode listing. No transcript is available for a summary.")
                     return dict(answer="\n\n".join(labels), sources=[], matched_episodes=top_episodes,
                                 support_note=None)
                 # Episode numbers constrain metadata, never evidence within a transcript.
@@ -1314,7 +1317,11 @@ class SearchEngine:
                                      r"august|september|october|november|december|yesterday|today|"
                                      r"last (?:week|month|year))\b", sentence, re.I):
                         continue
-                    if re.search(r"\b(?:pending|still needs?|needs? approval|must approve|awaiting)\b", sentence, re.I):
+                    if re.search(r"\bapprov(?:e|al|ed)\b", latest, re.I) and not re.search(
+                        r"\b(?:approved|granted approval|gave approval|received approval)\b", quote, re.I
+                    ):
+                        continue
+                    if re.search(r"\b(?:pending|still needs?|needs? (?:\w+ )?approval|must approve|awaiting)\b", sentence, re.I):
                         continue
                 lines.append(f"{sentence} [{ref}]")
             return " ".join(lines) or NO_EVIDENCE
