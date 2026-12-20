@@ -26,7 +26,7 @@ class ArchiveTests(unittest.TestCase):
 
     def test_pending_is_not_a_date(self):
         self.engine.client = Mock()
-        quote = "USDA approval for the 2027 application is pending."
+        quote = "The 2027 application needs USDA approval for late entry."
         self.engine.chunks[0]["chunk_text"] = quote
         self.engine.client.responses.create.return_value.output_text = json.dumps({
             "claims": [dict(sentence=quote, source=1, quote=quote)]})
