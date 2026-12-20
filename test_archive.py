@@ -35,6 +35,9 @@ class ArchiveTests(unittest.TestCase):
         response.output_text = json.dumps({"claims": [claim, claim]})
         self.assertEqual(self.engine.search("What for?", "SUN Bucks")["answer"],
                          "The program helps with summer groceries. [1]")
+        response.output_text = json.dumps({"claims": [dict(claim, source=9), claim]})
+        self.assertEqual(self.engine.search("SUN Bucks")["answer"],
+                         "The program helps with summer groceries. [1]")
         for change in [dict(source=9), dict(quote="This quote was never in the transcript."),
                        dict(sentence="It provides $550 for groceries."), dict(source=True),
                        dict(sentence="The Martian hospital opened.")]:
