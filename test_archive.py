@@ -46,7 +46,7 @@ class ArchiveTests(unittest.TestCase):
         self.engine.client = Mock()
         self.engine.client.embeddings.create.return_value.data = [Mock(embedding=[1, 0])]
         quote = "SUN Bucks helps with summer groceries."
-        claim = dict(source=1, quote=quote)
+        claim = dict(source=1)
         reply = self.engine.client.responses.create.return_value
         reply.output_text = json.dumps({"claims": [claim], "supported": [True]})
         q = "Which episode covered feeding children during school vacation?"
@@ -73,6 +73,15 @@ class ArchiveTests(unittest.TestCase):
         self.engine.client = Mock()
         self.engine.client.embeddings.create.return_value.data = [Mock(embedding=[1, 0])]
         self.assertFalse(self.engine._rank_passages("tuition", self.engine.episodes))
+
+    def test_verified_passage_when_summary_unavailable(self):
+        self.engine.client = Mock()
+        self.engine.client.responses.create.side_effect = [
+            Mock(output_text='{"claims":[]}'), Mock(output_text='{"claims":[{"source":1}]}'),
+            Mock(output_text='{"supported":[true]}')]
+        result = self.engine.search("What did we say about SUN Bucks?")
+        self.assertIn("relevant transcript passage [1]", result["answer"])
+        self.assertEqual(result["sources"][0]["chunk_text"], "SUN Bucks helps with summer groceries.")
 
     def test_exact_episode_uses_metadata_only(self):
         self.engine.client = Mock()
