@@ -4,6 +4,7 @@ import streamlit as st
 from openai import OpenAI
 
 from episode_index import (
+    CACHE_VERSION,
     DEFAULT_RSS_URL,
     OPENAI_CONFIGURED,
     SearchEngine,
@@ -12,7 +13,7 @@ from episode_index import (
 )
 
 
-APP_DEPLOY_MARKER = "2026-04-24-v2-rag-architecture"
+APP_DEPLOY_MARKER = "archive-qa-v3"
 
 st.set_page_config(
     page_title="Hoosier Health Matters Episode Search",
@@ -224,7 +225,7 @@ def get_public_engine() -> SearchEngine:
         },
     )
     engine.last_error = None
-    if not engine.episodes:
+    if not engine.episodes or engine.index_manifest.get("cache_version") != CACHE_VERSION:
         engine.refresh(force=False)
     return engine
 
@@ -253,7 +254,7 @@ def render_episode_list(episodes: list[dict]) -> None:
     st.markdown('<div class="result-section-title">Matched episode(s)</div>', unsafe_allow_html=True)
     for episode in episodes:
         label = format_episode_label(episode)
-        meta = []
+        meta = ["Transcript available" if episode.get("transcript_text") else "Show notes only"]
         if episode.get("published"):
             meta.append(episode["published"])
         if episode.get("match_reason"):
@@ -292,22 +293,6 @@ def render_episode_list(episodes: list[dict]) -> None:
             st.markdown("</div>", unsafe_allow_html=True)
 
 
-def render_answer(answer: str) -> None:
-    st.markdown('<div class="card">', unsafe_allow_html=True)
-    st.markdown('<div class="section-title">Answer</div>', unsafe_allow_html=True)
-    st.markdown(f'<div class="answer-copy">{answer}</div>', unsafe_allow_html=True)
-    st.markdown("</div>", unsafe_allow_html=True)
-
-
-def is_transcript_safety_fallback(answer: str) -> bool:
-    normalized = " ".join((answer or "").split()).lower()
-    return normalized.startswith(
-        "i found relevant episodes, but i don't have transcript-backed excerpts to answer that question safely yet"
-    ) or normalized.startswith(
-        "i found relevant episodes, but i don’t have transcript-backed excerpts to answer that question safely yet"
-    )
-
-
 def render_sidebar(engine: SearchEngine) -> None:
     with st.sidebar:
         st.markdown("### Archive status")
@@ -324,7 +309,7 @@ def render_sidebar(engine: SearchEngine) -> None:
             st.markdown('<div class="status-chip">OpenAI enabled</div>', unsafe_allow_html=True)
         else:
             st.warning(
-                "Set `OPENAI_API_KEY` to enable embeddings, answer generation, and transcript fallback for episodes without RSS transcripts."
+                "Set `OPENAI_API_KEY` to enable embeddings, answer generation, and semantic search."
             )
         if st.button("Refresh archive", use_container_width=True):
             engine.refresh(force=False)
@@ -355,44 +340,54 @@ def main() -> None:
     if admin_mode:
         render_sidebar(engine)
 
-    st.markdown('<div class="hero-shell">', unsafe_allow_html=True)
-    st.image(str(get_logo_path()), width=108)
-    st.markdown(
-        '<div class="hero-title">Hoosier Health Matters Episode Search</div>',
-        unsafe_allow_html=True,
-    )
-    st.markdown(
-        '<div class="hero-subtitle">Search the podcast archive in plain language to find interviews, episode references, and trusted topic summaries grounded in real transcript excerpts.</div>',
-        unsafe_allow_html=True,
-    )
-    st.markdown("</div>", unsafe_allow_html=True)
+    st.image(str(get_logo_path()), width=92)
+    st.title("Ask Hoosier Health Matters")
+    missing = [e for e in engine.episodes if not e.get("transcript_text")]
+    st.caption(f"{len(engine.episodes)} episodes · {len(engine.episodes)-len(missing)} transcripts. "
+               "Answers draw on transcripts. Show notes also help locate episodes.")
+    if admin_mode:
+        with st.expander(f"{len(missing)} episodes without transcripts"):
+            for episode in missing:
+                st.text(format_episode_label(episode))
+    if not engine.episodes:
+        st.warning("The archive is unavailable. Please try again later.")
+        return
 
-    query = st.text_input(
-        "Search the archive",
-        placeholder="Ask about a guest, a topic, or a season and episode number…",
-        label_visibility="collapsed",
-    )
-    st.markdown(
-        '<div class="helper-note">Examples: "When did we interview Veronica Vernon?" or "What did we say about Medicaid reimbursement?"</div>',
-        unsafe_allow_html=True,
-    )
+    history = st.session_state.setdefault("questions", [])
+    if history and st.button("New search"):
+        history.clear()
+        st.rerun()
+    example = None
+    if not history:
+        for q in ["What did the hosts say about SUN Bucks?", "When did we interview Veronica Vernon?"]:
+            if st.button(q):
+                example = q
+    question = st.chat_input("Ask a follow-up…" if history else "Ask about a topic, guest or episode…",
+                             max_chars=400) or example
+    if question and question.strip():
+        context = [q for q, _ in history[-2:]]
+        previous = " ".join(context)
+        with st.spinner("Looking through episodes…"):
+            result = engine.search(question, previous)
+        history.append((question, result))
 
-    if query:
-        with st.spinner("Searching the archive..."):
-            result = engine.search(query)
-        render_episode_list(result["matched_episodes"])
-        if not is_transcript_safety_fallback(result["answer"]):
-            render_answer(result["answer"])
-        if result.get("support_note"):
-            st.caption(result["support_note"])
-    else:
-        st.markdown('<div class="card">', unsafe_allow_html=True)
-        st.markdown('<div class="section-title">Ready to search</div>', unsafe_allow_html=True)
-        st.markdown(
-            '<div class="answer-copy">The archive uses a prepared search index and only answers from retrieved episode excerpts.</div>',
-            unsafe_allow_html=True,
-        )
-        st.markdown("</div>", unsafe_allow_html=True)
+    for question, result in history:
+        with st.chat_message("user"):
+            st.text(question)
+        with st.chat_message("assistant"):
+            st.text(result["answer"])
+            for i, source in enumerate(result["sources"], 1):
+                with st.expander(f"[{i}] {format_episode_label(source)}",
+                                 expanded=i == 1 and not OPENAI_CONFIGURED):
+                    st.caption(source.get("published") or "Date unknown")
+                    st.text(source["chunk_text"])
+                    if source.get("episode_url"):
+                        st.link_button("Listen to episode", source["episode_url"])
+            if result.get("support_note"):
+                st.caption(result["support_note"])
+            if result["matched_episodes"]:
+                with st.expander("Browse matched episodes", expanded=not result["sources"]):
+                    render_episode_list(result["matched_episodes"])
 
 
 if __name__ == "__main__":
