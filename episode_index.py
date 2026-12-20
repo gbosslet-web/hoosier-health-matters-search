@@ -242,6 +242,7 @@ def excerpt_mentions_person(person_name: str | None, text: str) -> bool:
 def cosine_similarity(a: list[float], b: list[float]) -> float:
     if not a or not b or len(a) != len(b):
         return 0.0
+    # Embeddings are normalized at creation. Keep general cosine for other callers.
     numerator = sum(x * y for x, y in zip(a, b))
     denom_a = math.sqrt(sum(x * x for x in a))
     denom_b = math.sqrt(sum(y * y for y in b))
@@ -779,7 +780,13 @@ class SearchEngine:
         # Strip navigation language from the embedding, never from the question being verified.
         focus = re.sub(r"^(?:in )?(?:which|what) episodes? (?:did we |do we |was it that )?"
                        r"(?:(?:talk|talked) about |cover |discuss |explain )?", "", query, flags=re.I)
+        if locating:
+            focus = re.sub(r"^(?:when|where) (?:did|do|have) we (?:discuss|explain|cover|talk about) ",
+                           "", focus, flags=re.I)
         vector = self._embed_text(focus) if self.client and any(c["embedding"] for c, _ in candidates) else []
+        # OpenAI embeddings are unit vectors. Python 3.12 can compute their dot
+        # product in C rather than doing three Python loops per archive passage.
+        dot = getattr(math, "sumprod", cosine_similarity)
         weights = {t: math.log1p(len(candidates) / (1 + sum(t in s for _, s in candidates)))
                    for t in terms}
         total = sum(weights.values())
@@ -787,7 +794,8 @@ class SearchEngine:
         scored = []
         for chunk, words in candidates:
             overlap = terms & words
-            similarity = cosine_similarity(vector, chunk["embedding"]) if vector else 0
+            similarity = (dot(vector, chunk["embedding"])
+                          if vector and len(vector) == len(chunk["embedding"]) else 0)
             # Without semantic evidence keep the conservative offline behavior.
             if terms != overlap and similarity < 0.24:
                 continue
@@ -1353,6 +1361,10 @@ class SearchEngine:
         ]
         followup = query.startswith("Previous questions:")
         locating = intent.get("locating", False)
+        if locating:
+            # Air dates come from metadata. Ask the model only to verify the subject.
+            query = re.sub(r"^(?:when|where) (?:did|do|have) we ", "Which episode did we ",
+                           query, flags=re.I)
         task = (
             "The listener wants to locate a segment. Select ONE passage that directly addresses "
             "the intended topic, even if expressed differently. Return a short factual sentence "
@@ -1367,6 +1379,8 @@ class SearchEngine:
             "Return a JSON object with claims, an array of objects with sentence, source (integer), "
             "and quote (copy 5 to 12 consecutive words exactly from the relevant sentence, no ellipses). "
             "Each claim must be fully supported by one passage. Copy a short distinctive phrase as quote. "
+            "Write each sentence as a concise paraphrase in your own words, at most 25 words. "
+            "Avoid fragments, speaker labels, timestamps, or giving instructions to listeners. "
             "Keep each claim independent and use exactly the same number formatting as the quote. Use the transcript body only. Do not cite titles as evidence or add numbers, names, "
             "dates or causes absent from the quote. Do not include citation markers in sentence. "
             "Check the specific subject and assumptions of the question, not just related terms. "
@@ -1375,9 +1389,9 @@ class SearchEngine:
             "Recognize paraphrases and common synonyms but preserve every factual constraint. "
             "A proposal or "
             "pending approval is not evidence that it happened. Return empty claims if unknown. "
-            "Prefer the latest relevant passage. Avoid repeated claims. "
+            "Prefer the most direct evidence. Avoid repeated claims. "
             + task + ("Answer only the latest question with ONE claim in the earlier topic's context."
-               if followup else "Use at most two claims.")
+                      if followup else "Use one claim." if locating else "Use at most two claims.")
         )
         try:
             response = self.client.responses.create(

@@ -54,6 +54,10 @@ class ArchiveTests(unittest.TestCase):
         self.assertIn("Season 2, Episode 5", r["answer"])
         self.assertIn(quote, r["answer"])
         self.assertEqual(len(r["sources"]), 1)
+        r = self.engine.search("When did we discuss feeding children during school vacation?")
+        self.assertIn("Season 2, Episode 5", r["answer"])
+        generated = self.engine.client.responses.create.call_args_list[-2].kwargs["input"][1]["content"]
+        self.assertTrue(generated.startswith("Which episode did we discuss"))
         reply.output_text = json.dumps({"claims": [claim], "supported": [False]})
         r = self.engine.search(q)
         self.assertEqual(r["answer"], NO_EVIDENCE)
