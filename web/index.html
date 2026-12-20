@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ask Hoosier Health Matters</title>
+<link rel="icon" href="/logo.jpg">
+<link rel="stylesheet" href="/web/style.css">
+<script defer src="/web/app.js"></script>
+</head>
+<body>
+<header><nav><a class="brand" href="/"><img src="/logo.jpg" alt="" width="50" height="50">Hoosier Health Matters</a>
+<a href="#episodes" id="browse">Browse episodes ↓</a></nav></header>
+<main>
+<section class="hero">
+<div id="wave" aria-hidden="true"></div>
+<div class="eyebrow">The podcast archive</div>
+<h1>Ask <em>Hoosier Health Matters</em></h1>
+<p>Find a guest, explore a topic or hear it in the hosts’ own words.</p>
+<form id="search">
+<svg viewBox="0 0 24 24" width="24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+<input id="question" aria-label="Ask the archive" placeholder="What would you like to know?" maxlength="400" required autocomplete="off">
+<button id="submit" aria-label="Ask the archive"><span>Ask</span> ↑</button>
+</form>
+<div id="suggestions"><button>What did we say about rural health care?</button><button>What did the hosts say about SUN Bucks?</button></div>
+<div id="status" role="status"></div>
+</section>
+<section id="results" hidden><div class="row"><h2>Conversation</h2><button id="clear">New search ↺</button></div><div id="conversation" aria-live="polite"></div></section>
+<section id="episodes">
+<div class="row"><h2 id="heading">Recent episodes</h2><button id="all">View all →</button></div>
+<div id="filters" hidden><input type="search" placeholder="Filter by title or episode number" aria-label="Filter episodes" id="filter"><select id="season" aria-label="Season"><option value="">All seasons</option></select></div>
+<div id="list"></div>
+</section>
+<footer><div id="coverage"></div><div id="sync"></div><p>Answers use podcast transcripts. Guest dates may also use show notes. Check the sources for context.</p></footer>
+</main>
+<div id="player" hidden><div id="playing"></div><audio controls preload="none"></audio><button aria-label="Close player" id="close">×</button></div>
+</body>
+</html>

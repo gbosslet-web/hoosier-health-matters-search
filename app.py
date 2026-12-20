@@ -285,8 +285,8 @@ def render_sidebar(engine: SearchEngine) -> None:
             st.markdown(
                 "\n".join(
                     [
-                        "- `When did we interview Veronica Vernon?`",
-                        "- `In what episode was Jane Hartsock interviewed?`",
+                        "- `What did we say about rural health care?`",
+                        "- `Which episodes covered vaccine access?`",
                         "- `What episode discussed Supreme Court rulings?`",
                         "- `What did we say about Medicaid reimbursement?`",
                         "- `Season 2 Episode 11`",
@@ -320,7 +320,7 @@ def main() -> None:
         st.rerun()
     example = None
     if not history:
-        for q in ["What did the hosts say about SUN Bucks?", "When did we interview Veronica Vernon?"]:
+        for q in ["What did the hosts say about SUN Bucks?", "What did we say about rural health care?"]:
             if st.button(q):
                 example = q
     question = st.chat_input("Ask a follow-up…" if history else "Ask about a topic, guest or episode…",
