@@ -13,7 +13,7 @@ from episode_index import (
 )
 
 
-APP_DEPLOY_MARKER = "archive-qa-v3"
+APP_DEPLOY_MARKER = "archive-qa-v3.1"
 
 st.set_page_config(
     page_title="Hoosier Health Matters Episode Search",
@@ -209,6 +209,7 @@ def render_styles() -> None:
 
 @st.cache_resource(show_spinner=False, ttl=300)
 def get_public_engine() -> SearchEngine:
+    # Reload the prepared index for the updated follow-up retrieval logic.
     engine = SearchEngine.__new__(SearchEngine)
     engine.rss_url = DEFAULT_RSS_URL
     engine.client = OpenAI() if OPENAI_CONFIGURED else None
