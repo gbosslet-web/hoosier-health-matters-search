@@ -957,13 +957,24 @@ class SearchEngine:
         embeddings: list[list[float]] = []
         retrieval_words = max(len(retrieval_text.split()), 1)
         duration_seconds = episode.get("duration_seconds")
-        for chunk_info in chunk_transcript(retrieval_text):
+        passages = chunk_transcript(retrieval_text)
+        vectors = {}
+        if self.client and retrieval_text.strip():
+            try:
+                batch = self.client.embeddings.create(
+                    model=EMBEDDING_MODEL, input=[p["chunk_text"] for p in passages]
+                )
+                vectors = {item.index: list(item.embedding) for item in batch.data}
+            except Exception:
+                # Keep keyword search available when the embedding API is down.
+                pass
+        for index, chunk_info in enumerate(passages):
             chunk_text = chunk_info["chunk_text"]
             start_word = chunk_info.get("start_word", 0)
             start_seconds = None
             if duration_seconds:
                 start_seconds = int(duration_seconds * (start_word / retrieval_words))
-            chunk_embedding = self._embed_text(chunk_text) if self.client else []
+            chunk_embedding = vectors.get(index, [])
             chunks.append(
                 {
                     "episode_id": episode["episode_id"],
