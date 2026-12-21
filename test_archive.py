@@ -2,7 +2,7 @@ import json
 import unittest
 from unittest.mock import Mock, patch
 import xml.etree.ElementTree as ET
-from episode_index import SearchEngine, NO_EVIDENCE
+from episode_index import DEFAULT_ANSWER_MODEL, SearchEngine, NO_EVIDENCE
 
 
 class ArchiveTests(unittest.TestCase):
@@ -112,6 +112,28 @@ class ArchiveTests(unittest.TestCase):
         xml = ET.fromstring('<item><transcript url="https://www.buzzsprout.com/2446815/123/transcript"/></item>')
         with patch("episode_index.fetch_bytes", return_value=b"Host (00:01)<br>hello " * 60):
             self.assertIn("hello", self.engine._extract_transcript_from_item(xml, {"podcast": "urn:test"}))
+
+    def test_answer_and_review_model_options(self):
+        self.assertEqual(DEFAULT_ANSWER_MODEL, "gpt-6-luna")
+        self.engine.client = Mock()
+        self.engine.client.embeddings.create.return_value.data = []
+        quote = "SUN Bucks helps with summer groceries."
+        for model in ("gpt-6-luna", "custom-model"):
+            with self.subTest(model=model), patch("episode_index.ANSWER_MODEL", model):
+                create = self.engine.client.responses.create
+                create.reset_mock()
+                create.side_effect = [
+                    Mock(output_text=json.dumps({"claims": [dict(sentence=quote, quote=quote, source=1)]})),
+                    Mock(output_text='{"supported":[true]}'),
+                ]
+                self.assertEqual(self.engine.search("SUN Bucks")["answer"], quote + " [1]")
+                self.assertEqual(create.call_count, 2)
+                for call in create.call_args_list:
+                    self.assertEqual(call.kwargs["model"], model)
+                    if model == "gpt-6-luna":
+                        self.assertEqual(call.kwargs["reasoning"], {"effort": "none"})
+                    else:
+                        self.assertNotIn("reasoning", call.kwargs)
 
     def test_followup_and_references(self):
         self.engine.client = Mock()
